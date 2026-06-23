@@ -104,11 +104,15 @@ The frontend then fetches `https://data.<domain>/catalog/latest.json.gz`.
 
 ### Path B — Cloudflare Pages asset (same origin)
 
-If you'd rather ship the data with the site, the workflow copies
-`ingest/dist/catalog.json` → `web/static/data/catalog.json` and runs
-`wrangler pages deploy` on that directory. The frontend reads the same-origin
-`/data/catalog.json`. Simpler, but every refresh is a Pages deploy and there's no
-immutable historical copy.
+If you'd rather ship the data with the site, the workflow runs `make sync` to copy
+the fresh `catalog.json` + `meta.json` into `web/static/data/`, **rebuilds the static
+site** (`npm ci && npm run build`), and runs `wrangler pages deploy web/build` so the
+whole site redeploys with the new data baked in. The frontend reads the same-origin
+`/data/catalog.json`. Simpler than R2, but every refresh is a full Pages deploy and
+there's no immutable historical copy.
+
+> The deploy must target `web/build` (the full static site), **not** `web/static/data`
+> — deploying just the data directory would replace the site with bare JSON files.
 
 ---
 
