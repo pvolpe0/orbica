@@ -1,0 +1,180 @@
+name: ingest
+
+# Refreshes the static catalog artifact from CelesTrak and publishes it to
+# Cloudflare. The browser NEVER calls CelesTrak — this job is the only thing
+# that does, and it does so ONCE per run (CelesTrak is rate-limited: ~250 MB/day
+# per IP, progressive blocks, 2-hour update cadence). See docs/ARCHITECTURE.md.
+
+on:
+  # Once a day at 06:00 UTC. CelesTrak updates ~every 2h, but a daily pull is
+  # plenty for a visualization and keeps us comfortably under the rate limits.
+  schedule:
+    - cron: "0 6 * * *"
+  # Manual trigger from the Actions tab (useful for first publish / debugging).
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the artifact to Cloudflare (off = build/run only)"
+        type: boolean
+        default: true
+
+# Don't pile up overlapping runs; a late run is pointless once a newer one starts.
+concurrency:
+  group: ingest
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ingest:
+    name: Pull OMM + SATCAT, build artifact, publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      # Decide once whether this run should publish. Scheduled runs always publish;
+      # manual runs honor the workflow_dispatch input (defaults to true).
+      DO_PUBLISH: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
+      # Surface secret PRESENCE as plain env so step-level `if:` can branch on it.
+      # (The secret VALUES are only injected in the steps that actually use them.)
+      HAS_R2: ${{ secrets.R2_BUCKET != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+      HAS_PAGES: ${{ secrets.CLOUDFLARE_PAGES_PROJECT != '' && secrets.CLOUDFLARE_API_TOKEN != '' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+          cache-dependency-path: ingest/go.sum
+
+      - name: Build ingester
+        working-directory: ingest
+        run: go build ./...
+
+      - name: Run unit tests (offline)
+        working-directory: ingest
+        run: go test ./...
+
+      # The single, polite CelesTrak pull. The ingester sends a descriptive
+      # User-Agent and makes exactly one request per endpoint per run.
+      - name: Run ingester (one pull, write dist/catalog.json + .gz)
+        working-directory: ingest
+        run: make run
+
+      - name: Summarize artifact
+        working-directory: ingest
+        run: |
+          set -euo pipefail
+          ls -lh dist/catalog.json dist/catalog.json.gz
+          {
+            echo "### Catalog artifact"
+            echo ""
+            echo "| file | size |"
+            echo "|------|------|"
+            echo "| catalog.json | $(du -h dist/catalog.json | cut -f1) |"
+            echo "| catalog.json.gz | $(du -h dist/catalog.json.gz | cut -f1) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Keep the artifact on the run for 7 days regardless of publish outcome,
+      # so a failed upload is still recoverable and runs are auditable.
+      - name: Upload artifact to workflow run
+        uses: actions/upload-artifact@v4
+        with:
+          name: catalog
+          path: |
+            ingest/dist/catalog.json
+            ingest/dist/catalog.json.gz
+          retention-days: 7
+          if-no-files-found: error
+
+      # ── Publish to Cloudflare ────────────────────────────────────────────────
+      # Two interchangeable destinations; configure ONE in repo settings by
+      # supplying the matching secrets. R2 is the simplest immutable-object store;
+      # Pages (wrangler) redeploys the static site with a fresh data asset.
+      #
+      # Secrets (Settings → Secrets and variables → Actions) — NEVER hardcode:
+      #   R2 path:
+      #     CLOUDFLARE_ACCOUNT_ID     Cloudflare account id
+      #     R2_BUCKET                 target R2 bucket name (e.g. orbica-data)
+      #     R2_ACCESS_KEY_ID          R2 S3 API access key id
+      #     R2_SECRET_ACCESS_KEY      R2 S3 API secret access key
+      #   Pages path:
+      #     CLOUDFLARE_API_TOKEN      token with Pages:Edit
+      #     CLOUDFLARE_ACCOUNT_ID     Cloudflare account id
+      #     CLOUDFLARE_PAGES_PROJECT  Pages project name
+      #
+      # See infra/cloudflare-pages.md for the full setup.
+
+      - name: Set up AWS CLI for R2
+        if: ${{ env.DO_PUBLISH == 'true' && env.HAS_R2 == 'true' }}
+        run: |
+          set -euo pipefail
+          # ubuntu-latest ships AWS CLI v2 preinstalled, so this guard normally
+          # skips the apt fallback entirely. The apt path is a last resort only.
+          if ! command -v aws >/dev/null 2>&1; then
+            echo "aws CLI not found on runner — installing from apt (fallback)."
+            sudo apt-get update && sudo apt-get install -y awscli
+          fi
+          aws --version
+
+      - name: Publish artifact to Cloudflare R2
+        if: ${{ env.DO_PUBLISH == 'true' && env.HAS_R2 == 'true' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          endpoint="https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+
+          # Immutable, time-stamped copy (long cache, never overwritten).
+          aws s3 cp ingest/dist/catalog.json.gz \
+            "s3://${R2_BUCKET}/catalog/${stamp}.json.gz" \
+            --endpoint-url "$endpoint" \
+            --content-type application/json \
+            --content-encoding gzip \
+            --cache-control "public, max-age=31536000, immutable"
+
+          # Stable "latest" pointer (short cache so each day's fresh build is picked up promptly).
+          aws s3 cp ingest/dist/catalog.json.gz \
+            "s3://${R2_BUCKET}/catalog/latest.json.gz" \
+            --endpoint-url "$endpoint" \
+            --content-type application/json \
+            --content-encoding gzip \
+            --cache-control "public, max-age=3600, must-revalidate"
+
+          echo "::notice::Published catalog/${stamp}.json.gz and catalog/latest.json.gz to R2 bucket ${R2_BUCKET}."
+
+      # ── Alternative: publish with the site to Cloudflare Pages ───────────────
+      # Active only when the Pages secrets are present. Copies the artifact into
+      # web/static/data and redeploys just the data asset directory.
+      - name: Publish artifact via Cloudflare Pages
+        if: ${{ env.DO_PUBLISH == 'true' && env.HAS_PAGES == 'true' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ secrets.CLOUDFLARE_PAGES_PROJECT }}
+        run: |
+          set -euo pipefail
+          mkdir -p web/static/data
+          cp ingest/dist/catalog.json web/static/data/catalog.json
+          # Pin wrangler to an exact version (not the floating `@3` tag) to reduce
+          # supply-chain risk for a job that holds Cloudflare write credentials.
+          npx --yes wrangler@3.114.1 pages deploy web/static/data \
+            --project-name "$CLOUDFLARE_PAGES_PROJECT" \
+            --branch main \
+            --commit-dirty=true
+          echo "::notice::Deployed data asset to Cloudflare Pages project ${CLOUDFLARE_PAGES_PROJECT}."
+
+      - name: No publish target configured
+        if: ${{ env.DO_PUBLISH == 'true' && env.HAS_R2 != 'true' && env.HAS_PAGES != 'true' }}
+        run: |
+          echo "::warning::No Cloudflare secrets configured — artifact built and uploaded to the run, but not published. See infra/cloudflare-pages.md."
