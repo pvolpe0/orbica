@@ -3,6 +3,11 @@
 	import { base } from '$app/paths';
 
 	const repoUrl = 'https://github.com/pvolpe0/orbica';
+	// The trailer lives on Vimeo — only the lightweight poster ships with the app.
+	// The player iframe loads on click, so no third-party scripts run until then.
+	const trailerEmbed =
+		'https://player.vimeo.com/video/1203933507?autoplay=1&dnt=1&title=0&byline=0&portrait=0';
+	let trailerPlaying = $state(false);
 
 	// Live aggregates — fetched from meta.json (a few hundred bytes), with
 	// fallbacks so the page renders even before/without it.
@@ -152,7 +157,7 @@
 		{
 			k: '01',
 			t: 'The “real-time” is computed, not streamed',
-			d: '~15,800 orbits are propagated in the browser inside a Web Worker — nothing is streamed per frame. Each artifact is immutable for two hours, so it caches at the CDN edge and the app scales for almost nothing.'
+			d: '~15,800 orbits are propagated in the browser inside a Web Worker — nothing is streamed per frame. Each artifact is immutable for a day, so it caches hard at the CDN edge and the app scales for almost nothing.'
 		},
 		{
 			k: '02',
@@ -230,6 +235,7 @@
 		</a>
 		<nav>
 			<a href="#thesis">Census</a>
+			<a href="#trailer">Trailer</a>
 			<a href="#build">Build</a>
 			<a href="#data">Data</a>
 			<a
@@ -324,6 +330,38 @@
 		<div class="stat">
 			<span class="num" data-count={starlink}>0</span>
 			<span class="cap">are Starlink</span>
+		</div>
+	</section>
+
+	<!-- TRAILER -->
+	<section id="trailer" class="trailer" data-reveal>
+		<p class="kicker center">THE TWO-MINUTE TOUR</p>
+		<h2 class="tr-h">Sixty years of the orbital era, in motion.</h2>
+		<div class="player">
+			{#if trailerPlaying}
+				<iframe
+					class="frame"
+					src={trailerEmbed}
+					title="Orbica trailer"
+					allow="autoplay; fullscreen; picture-in-picture"
+					referrerpolicy="strict-origin-when-cross-origin"
+					allowfullscreen
+				></iframe>
+			{:else}
+				<button
+					class="poster"
+					type="button"
+					onclick={() => (trailerPlaying = true)}
+					aria-label="Play the Orbica trailer"
+				>
+					<img src="{base}/trailer-poster.png" alt="Orbica trailer" loading="lazy" />
+					<span class="scrim" aria-hidden="true"></span>
+					<span class="play" aria-hidden="true">
+						<svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+					</span>
+					<span class="meta" aria-hidden="true"><b>▶ WATCH</b> · 2 MIN · VIMEO</span>
+				</button>
+			{/if}
 		</div>
 	</section>
 
@@ -1044,6 +1082,99 @@
 		color: #9fb0cb;
 		font-size: 13.5px;
 		line-height: 1.55;
+	}
+
+	/* ---- trailer ---- */
+	.trailer {
+		padding: clamp(40px, 7vw, 96px) clamp(20px, 6vw, 80px);
+		text-align: center;
+		border-top: 1px solid var(--line);
+	}
+	.trailer .tr-h {
+		max-width: 20ch;
+		margin: 0 auto 38px;
+	}
+	.player {
+		position: relative;
+		width: min(100%, 880px);
+		margin: 0 auto;
+		aspect-ratio: 16 / 9;
+		border-radius: 16px;
+		overflow: hidden;
+		border: 1px solid var(--line);
+		background: #03050b;
+		box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5);
+	}
+	.player .frame,
+	.player .poster {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		border: 0;
+	}
+	.player .poster {
+		padding: 0;
+		cursor: pointer;
+		background: #03050b;
+		display: block;
+	}
+	.player .poster img {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		display: block;
+		transition: transform 0.5s cubic-bezier(0.16, 0.84, 0.3, 1);
+	}
+	.player .poster:hover img {
+		transform: scale(1.03);
+	}
+	.player .scrim {
+		position: absolute;
+		inset: 0;
+		background: radial-gradient(58% 58% at 50% 46%, transparent, rgba(3, 5, 11, 0.5));
+	}
+	.player .play {
+		position: absolute;
+		top: 50%;
+		left: 50%;
+		transform: translate(-50%, -50%);
+		width: 82px;
+		height: 82px;
+		display: grid;
+		place-items: center;
+		border-radius: 50%;
+		color: #03050b;
+		background: var(--accent);
+		box-shadow: 0 10px 40px rgba(62, 198, 255, 0.4);
+		transition: transform 0.18s, box-shadow 0.18s;
+	}
+	.player .play svg {
+		margin-left: 4px; /* optically center the triangle */
+	}
+	.player .poster:hover .play {
+		transform: translate(-50%, -50%) scale(1.08);
+		box-shadow: 0 14px 52px rgba(62, 198, 255, 0.6);
+	}
+	.player .meta {
+		position: absolute;
+		left: 18px;
+		bottom: 15px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		letter-spacing: 0.12em;
+		color: var(--ink);
+		text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
+	}
+	.player .meta b {
+		color: var(--accent);
+		font-weight: 400;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.player .poster img,
+		.player .play {
+			transition: none;
+		}
 	}
 
 	/* ---- build ---- */
