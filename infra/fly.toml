@@ -1,0 +1,52 @@
+# fly.toml — PHASE 2 STUB (not deployed in v1)
+#
+# Orbica v1 has NO server: a Go cron ingester emits one static artifact and
+# the SvelteKit static site + client-side SGP4 do the rest (see docs/ARCHITECTURE.md).
+# This file is a placeholder for the phase-2 read API — history, analytics, conjunction
+# queries — that a static artifact can't serve. It is intentionally inert until then.
+#
+# To use it later:
+#   1) Build the phase-2 Go API (e.g. /api) with a Dockerfile exposing $PORT.
+#   2) flyctl launch --no-deploy   (generates/updates this file + app name)
+#   3) flyctl deploy
+#
+# Do NOT add Fly to the v1 critical path. The browser must keep reading only the
+# immutable CDN artifact; this API is additive.
+
+app = "orbica-api"
+primary_region = "iad"   # Ashburn; pick the region closest to most users / data.
+
+[build]
+  # Phase 2 supplies a Dockerfile (or use a Go buildpack). Left unset for the stub.
+  # dockerfile = "Dockerfile"
+
+[env]
+  # Non-secret config only. Secrets go via `flyctl secrets set KEY=value`
+  # (e.g. an upstream data URL or a Postgres DSN) — never commit them here.
+  PORT = "8080"
+  # ARTIFACT_URL = "https://data.<domain>/catalog/latest.json.gz"  # read the same artifact the site does
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Scale to zero when idle — phase-2 API should cost ~nothing when unused.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+    hard_limit = 250
+
+  # Health check the API must expose in phase 2.
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
