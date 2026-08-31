@@ -73,7 +73,10 @@ func (c *fetchClient) doOnce(ctx context.Context, url string) ([]byte, bool, err
 		return nil, false, err
 	}
 	req.Header.Set("User-Agent", c.userAgent)
-	req.Header.Set("Accept-Encoding", "gzip, identity")
+	// Deliberately NOT setting Accept-Encoding: net/http only decompresses
+	// transparently when the transport adds the header itself. Setting it by
+	// hand yields the raw gzip stream (CelesTrak serves gp.php gzipped), which
+	// decodeOMM then rejects as "not a JSON array".
 
 	resp, err := c.http.Do(req)
 	if err != nil {
